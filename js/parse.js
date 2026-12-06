@@ -11,9 +11,12 @@ export const FORMAT_NAMES = {
   CODE_128: 'Code 128', CODE_39: 'Code 39', CODE_93: 'Code 93', ITF: 'ITF',
   CODABAR: 'Codabar', RSS_14: 'GS1 DataBar', RSS_EXPANDED: 'GS1 DataBar Expanded',
   UPC_EAN_EXTENSION: 'UPC/EAN add-on', TEXT: 'Text',
+  CODE_11: 'Code 11', MSI: 'MSI Plessey', PLESSEY: 'Plessey', INDUSTRIAL_25: 'Industrial 2 of 5', IATA_25: 'IATA 2 of 5',
+  POSTNET: 'POSTNET', PLANET: 'PLANET', RM4SCC: 'Royal Mail 4-State', AUSPOST: 'Australia Post 4-State',
 };
 export const formatName = (f) => FORMAT_NAMES[f] || f || 'Code';
-const ONE_D = new Set(['EAN_13', 'EAN_8', 'UPC_A', 'UPC_E', 'CODE_128', 'CODE_39', 'CODE_93', 'ITF', 'CODABAR', 'RSS_14', 'RSS_EXPANDED']);
+const ONE_D = new Set(['EAN_13', 'EAN_8', 'UPC_A', 'UPC_E', 'CODE_128', 'CODE_39', 'CODE_93', 'ITF', 'CODABAR', 'RSS_14', 'RSS_EXPANDED',
+  'CODE_11', 'MSI', 'PLESSEY', 'INDUSTRIAL_25', 'IATA_25', 'POSTNET', 'PLANET', 'RM4SCC', 'AUSPOST']);
 export const isLinear = (f) => ONE_D.has(f);
 
 // ---------- small helpers ----------
@@ -115,8 +118,9 @@ export function analyzeUrl(href) {
 }
 
 // ---------- linkify (text box) ----------
-const LINK_RE = /((?:https?:\/\/|www\.)[^\s<>"'`]+)|([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})|((?:\+|00)\d[\d\s.\-()]{6,18}\d|\b0\d(?:[\s.\-]?\d{2}){4}\b|\(\d{3}\)\s?\d{3}[\s.\-]\d{4}|\b\d{3}[\s.\-]\d{3}[\s.\-]\d{4}\b)/gi;
-export function linkify(text) {
+// phone numbers: never a piece of a longer run of digits (product numbers, references)
+const LINK_RE = /((?:https?:\/\/|www\.)[^\s<>"'`]+)|([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})|((?<![\d+])(?:(?:\+|00)\d[\d\s.\-()]{6,18}\d|0\d(?:[\s.\-]?\d{2}){4}|\(\d{3}\)\s?\d{3}[\s.\-]\d{4}|\d{3}[\s.\-]\d{3}[\s.\-]\d{4})(?!\d))/gi;
+export function linkify(text, opts = {}) {
   const out = []; let last = 0; let m;
   LINK_RE.lastIndex = 0;
   while ((m = LINK_RE.exec(text))) {
@@ -125,7 +129,7 @@ export function linkify(text) {
       // drop trailing punctuation, keep balanced brackets
       while (/[.,;:!?'"\]>]$/.test(v) || (v.endsWith(')') && (v.match(/\(/g) || []).length < (v.match(/\)/g) || []).length)) v = v.slice(0, -1);
     }
-    if (m[3]) { const d = digits(v); if (d.length < 8 || d.length > 15) continue; }
+    if (m[3]) { const d = digits(v); if (opts.noPhones || d.length < 8 || d.length > 15) continue; }
     if (start > last) out.push({ t: 'text', v: text.slice(last, start) });
     if (m[1]) out.push({ t: 'url', v, href: /^www\./i.test(v) ? 'https://' + v : v });
     else if (m[2]) out.push({ t: 'email', v, href: 'mailto:' + v });
@@ -505,6 +509,11 @@ function parseProduct(code, format) {
     const what = where === 'store' ? 'The shop\u2019s own code (a price or weight label), so it only means something at that shop.' : where === 'coupon' ? 'A coupon code.' : 'A refund receipt code.';
     return { kind: 'product', label: where === 'store' ? 'Shop label' : 'Coupon', icon: 'barcode', title: code, fields: [field('Barcode number', code, { copy: true, mono: true })], note: what, actions: [], warnings };
   }
+  if (gtin.length === 14) {
+    return { kind: 'product', label: 'Case of products (GTIN-14)', icon: 'barcode', title: gtin,
+      fields: [field('Number', gtin, { copy: true, mono: true })], note: 'A carton or pallet code: the first digit tells the packaging level.',
+      actions: [{ label: 'Search the web', icon: 'search', href: 'https://www.google.com/search?q=' + gtin }], warnings };
+  }
   const medicine = gtin.startsWith('34009');
   const fields = clean([field('Barcode number', code, { copy: true, mono: true }), gtin !== code ? field('GTIN', gtin, { copy: true, mono: true }) : null,
     medicine ? field('Type', 'Medicine sold in France (CIP code)') : null,
@@ -606,6 +615,45 @@ function parseBoarding(text) {
   };
 }
 
+// ---------- mail codes ----------
+function parsePostal(t, format) {
+  if (format === 'POSTNET') {
+    const zip = t.slice(0, 5); const plus = t.slice(5, 9); const dp = t.slice(9, 11);
+    return { kind: 'postal', label: 'US mail code', icon: 'mail', title: 'ZIP ' + zip + (plus ? '-' + plus : ''),
+      fields: clean([field('ZIP code', zip, { copy: true, mono: true }), field('ZIP+4', plus ? zip + '-' + plus : '', { copy: true, mono: true }), field('Delivery point', dp)]), actions: [], warnings: [] };
+  }
+  if (format === 'PLANET') return { kind: 'postal', label: 'US mail tracking (PLANET)', icon: 'mail', title: t, fields: [field('Number', t, { copy: true, mono: true })], actions: [], warnings: [] };
+  if (format === 'RM4SCC') {
+    // a UK postcode, often followed by a 2-character delivery point
+    let pc = t; let dps = '';
+    const m = /^([A-Z]{1,2}\d[A-Z\d]?)(\d[A-Z]{2})(\d[A-Z])?$/.exec(t);
+    if (m) { pc = m[1] + ' ' + m[2]; dps = m[3] || ''; }
+    return { kind: 'postal', label: 'UK mail code', icon: 'mail', title: pc,
+      fields: clean([field('Postcode', pc, { copy: true }), field('Delivery point', dps)]), actions: [], warnings: [] };
+  }
+  if (format === 'AUSPOST') {
+    const FCC = { 11: 'Standard customer barcode', 45: 'Reply Paid', 59: 'Customer barcode 2', 62: 'Customer barcode 3', 87: 'Routing', 92: 'Redirection' };
+    const fcc = t.slice(0, 2); const dpid = t.slice(2);
+    return { kind: 'postal', label: 'Australia Post', icon: 'mail', title: 'DPID ' + dpid,
+      fields: clean([field('Type', (FCC[fcc] || 'Code') + ' (' + fcc + ')'), field('Delivery point ID', dpid, { copy: true, mono: true })]), actions: [], warnings: [] };
+  }
+  return null;
+}
+// MaxiCode and other carrier labels: "[)>" RS "01" GS "96" postal code GS country GS service ...
+const COUNTRIES = { 840: 'United States', 250: 'France', 826: 'United Kingdom', 124: 'Canada', 276: 'Germany', 380: 'Italy', 724: 'Spain', 504: 'Morocco', 56: 'Belgium', 756: 'Switzerland', 528: 'Netherlands' };
+function parseCarrier(t) {
+  const m = /^\[\)>\x1e01\x1d(\d\d)?(.*)$/s.exec(t);
+  if (!m) return null;
+  const f = m[2].split('\x1d');
+  const tracking = f.find((x) => /^1Z[0-9A-Z]{6,}/.test(x)) || f[3];
+  return {
+    kind: 'shipping', label: 'Shipping label', icon: 'barcode', title: tracking ? 'Parcel ' + tracking : 'Shipping label',
+    fields: clean([field('Postal code', f[0], { copy: true, mono: true }), field('Country', COUNTRIES[+f[1]] || f[1]), field('Service', f[2]),
+      field('Tracking number', tracking, { copy: true, mono: true })]),
+    actions: tracking ? [{ label: 'Search the web', icon: 'search', href: 'https://www.google.com/search?q=' + enc(tracking) }] : [], warnings: [],
+  };
+}
+
 // ---------- links ----------
 function urlResult(href) {
   const a = analyzeUrl(href);
@@ -627,6 +675,13 @@ export function parse(raw, format = 'QR_CODE', platform = 'ios') {
 
   if (['EAN_13', 'EAN_8', 'UPC_A', 'UPC_E'].includes(format) && /^\d{8,13}$/.test(t)) return base(parseProduct(t, format));
   if ((format === 'ITF' || format === 'RSS_14') && /^\d{14}$/.test(t)) return base(parseProduct(t.startsWith('0') ? t.slice(1) : t, 'EAN_13'));
+  if (['POSTNET', 'PLANET', 'RM4SCC', 'AUSPOST'].includes(format)) { const p = parsePostal(t, format); if (p) return base(p); }
+  if (/^\[\)>\x1e01\x1d/.test(text)) { const c = parseCarrier(text); if (c) return base(c); }
+  if (format === 'CODABAR' && /^[A-D].+[A-D]$/i.test(t)) {
+    // Codabar wraps its data in start and stop letters (A to D)
+    const d = t.slice(1, -1);
+    return base({ kind: 'text', label: 'Text', icon: 'text', title: d, fields: [field('Data', d, { copy: true, mono: true }), field('Start and stop', t[0] + ' \u2026 ' + t.slice(-1))] });
+  }
   if (/^WIFI:/i.test(t)) return base(parseWifi(t));
   if (/^BEGIN:VCARD/i.test(t)) return base(parseVCard(t, platform));
   if (/^MECARD:/i.test(t)) return base(parseMeCard(t, platform));
@@ -649,7 +704,6 @@ export function parse(raw, format = 'QR_CODE', platform = 'ios') {
   if (/^[a-z][a-z0-9+.-]{1,30}:\/\/\S+$/i.test(t)) { const u = urlResult(t); if (u) return base(u); }
   if (/^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(t)) return base(emailResult(t));
   if (/^\+?[\d\s().-]{8,20}$/.test(t) && digits(t).length >= 8 && digits(t).length <= 15 && !isLinear(format)) return base(telResult(t, platform));
-  if (isLinear(format) && /^\d{14}$/.test(t)) return base(parseProduct(t.startsWith('0') ? t.slice(1) : t, 'EAN_13'));
 
   const firstLine = t.split('\n').find((l) => l.trim()) || '';
   return base({ kind: 'text', label: 'Text', icon: 'text', title: firstLine.length > 60 ? firstLine.slice(0, 57) + '\u2026' : firstLine || '(empty)' });

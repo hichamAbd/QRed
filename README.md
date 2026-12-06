@@ -12,8 +12,12 @@ Read any QR code or barcode from a photo. QRed shows what the code holds in a te
 ## How to use it
 
 1. **Take photo** opens the camera. **Choose from Photos** reads a code from a picture you already have.
-2. Every code in the photo is listed and numbered on the photo. A link shows in full, and it only opens when you tap it.
+2. Every code in the photo is listed, numbered on the photo, even on a busy page of barcodes. A link shows in full, and it only opens when you tap it.
 3. **Make** turns text, a link or your Wi-Fi details into a QR code you can share or show full screen.
+
+## What it reads
+
+QR, Data Matrix, Aztec, PDF417, MaxiCode, EAN and UPC, Code 128, Code 39, Code 93, Code 11, Codabar, ITF, MSI Plessey, Plessey, Industrial 2 of 5, GS1 DataBar, and the US, UK and Australian mail codes.
 
 ## What it stores
 

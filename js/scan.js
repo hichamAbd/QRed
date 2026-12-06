@@ -1,6 +1,6 @@
 // Turns a photo into barcode results, and text into a QR code (both via the worker).
-// On Android, Chrome's own barcode reader is tried first (fast, finds several codes);
-// ZXing in the worker covers everything else, including every iPhone.
+// On Android, Chrome's own barcode reader answers first; the worker (ZXing plus QRed's
+// own readers) always runs too, and on iPhone it does all the work.
 
 const MAX_SIDE = 2048;
 let worker = null; let seq = 0; const pending = new Map();
@@ -65,12 +65,14 @@ export async function scanFile(file, onPartial) {
   const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(bmp, 0, 0, w, h);
-  let results = await nativeDetect(canvas, w, h);
-  if (!results || !results.length) {
-    const rgba = ctx.getImageData(0, 0, w, h).data.buffer;
-    const r = await ask({ type: 'decode', w, h, rgba }, [rgba], (m) => { if (onPartial) onPartial(m.results || []); });
-    results = r.results || [];
-  }
+  // Chrome's own reader (Android) answers first; the worker still looks for what it missed
+  // (several codes on a page, kinds it doesn't know), and the two lists are merged.
+  const native = (await nativeDetect(canvas, w, h)) || [];
+  if (native.length && onPartial) onPartial(native);
+  const rgba = ctx.getImageData(0, 0, w, h).data.buffer;
+  const r = await ask({ type: 'decode', w, h, rgba }, [rgba], (m) => { if (onPartial) onPartial([...native, ...(m.results || [])]); });
+  const seen = new Set(); const results = [];
+  for (const x of [...native, ...(r.results || [])]) { const k = x.format + '\u0000' + x.text; if (!seen.has(k)) { seen.add(k); results.push(x); } }
   if (bmp.close) bmp.close();
   canvas.width = canvas.height = 0;
   return { w: w0, h: h0, results };

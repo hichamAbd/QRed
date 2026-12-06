@@ -1,8 +1,8 @@
 // QRed: screens, result sheet, history, Make, install and update buttons.
-import { parse, linkify, formatName } from './parse.js';
+import { parse, linkify, formatName, isLinear } from './parse.js';
 import { scanFile, encodeQR, warmUp } from './scan.js';
 
-const APP_VERSION = 1; // also in version.json and the cache name in sw.js: bump all three together
+const APP_VERSION = 2; // also in version.json and the cache name in sw.js: bump all three together
 const LOOK = window.QRED_LOOK || 'ios';
 const KEY = 'qred-history';
 const MAX_HISTORY = 300;
@@ -261,6 +261,7 @@ async function runScan(file, source) {
     for (const x of fresh) seen.add(x.format + '\u0000' + x.text);
     if (!fresh.length) return false;
     model.results.push(...fresh.map((x) => ({ ...x, parsed: parse(x.text, x.format, LOOK) })));
+    model.results.sort(readingOrder);
     for (const x of [...fresh].reverse()) addToHistory(x.text, x.format, false);
     return true;
   };
@@ -282,6 +283,12 @@ async function runScan(file, source) {
     model.more = false; model.state = model.results.length ? 'done' : 'error';
     renderResult(model, true);
   }
+}
+// top to bottom, then left to right (codes on about the same line count as one line)
+function readingOrder(a, b) {
+  const c = (r) => (r.points && r.points.length ? [r.points.reduce((s, p) => s + p[0], 0) / r.points.length, r.points.reduce((s, p) => s + p[1], 0) / r.points.length] : [2, 2]);
+  const [ax, ay] = c(a); const [bx, by] = c(b);
+  return Math.abs(ay - by) > 0.035 ? ay - by : ax - bx;
 }
 function openItem(item) {
   clearPhoto();
@@ -373,7 +380,7 @@ function resultCard(p, i, n, item) {
   if (p.actions.length) card.append(actionList(p.actions));
   const chars = [...p.text].length;
   card.append(h('div', { class: 'tb-label' }, h('span', null, 'Text'), h('span', null, chars === 1 ? '1 character' : `${chars} characters`)));
-  card.append(textBox(p.text));
+  card.append(textBox(p.text, isLinear(p.format)));
   const copyBtn = h('button', { class: 'btn btn-tinted', type: 'button' }, icon('copy'), h('span', null, 'Copy'));
   copyBtn.addEventListener('click', () => doCopy(copyBtn, p.text));
   const shareBtn = h('button', { class: 'btn btn-tinted', type: 'button', onclick: () => doShare(p.kind === 'url' ? { url: p.url.href } : { text: p.text }) }, icon(SHARE_ICON), h('span', null, 'Share'));
@@ -424,9 +431,10 @@ function actionList(actions) {
   });
   return box;
 }
-function textBox(text) {
+function textBox(text, barcode) {
   const pre = h('div', { class: 'textbox', tabindex: '0' });
-  for (const seg of linkify(text)) {
+  // in a 1D barcode a run of digits is a number, not a phone number
+  for (const seg of linkify(text, { noPhones: barcode })) {
     if (seg.t === 'text') {
       // show invisible control characters (GS1 separators) as a small symbol
       const parts = seg.v.split(/([\x00-\x08\x0b-\x1f])/);

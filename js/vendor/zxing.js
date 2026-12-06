@@ -8283,7 +8283,8 @@ class UPCEANReader extends AbstractUPCEANReader_1.default {
             const resultPoint = new ResultPoint_1.default(endStart, rowNumber);
             resultPointCallback.foundPossibleResultPoint(resultPoint);
         }
-        let endRange = UPCEANReader.decodeEnd(row, endStart);
+        const self = this;
+        let endRange = typeof self.decodeEnd === 'function' ? self.decodeEnd(row, endStart) : UPCEANReader.decodeEnd(row, endStart);
         if (resultPointCallback != null) {
             const resultPoint = new ResultPoint_1.default((endRange[0] + endRange[1]) / 2.0, rowNumber);
             resultPointCallback.foundPossibleResultPoint(resultPoint);
@@ -8297,7 +8298,7 @@ class UPCEANReader extends AbstractUPCEANReader_1.default {
         if (resultString.length < 8) {
             throw new FormatException_1.default();
         }
-        if (!UPCEANReader.checkChecksum(resultString)) {
+        if (!(typeof self.checkChecksum === 'function' ? self.checkChecksum(resultString) : UPCEANReader.checkChecksum(resultString))) {
             throw new ChecksumException_1.default();
         }
         let left = (startGuardRange[1] + startGuardRange[0]) / 2.0;
@@ -8532,7 +8533,6 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 const UPCEANReader_1 = __importDefault(require("src/core/oned/UPCEANReader.js"));
-const StringBuilder_1 = __importDefault(require("src/core/util/StringBuilder.js"));
 const NotFoundException_1 = __importDefault(require("src/core/NotFoundException.js"));
 const BarcodeFormat_1 = __importDefault(require("src/core/BarcodeFormat.js"));
 class UPCEReader extends UPCEANReader_1.default {
@@ -8549,9 +8549,10 @@ class UPCEReader extends UPCEANReader_1.default {
         const end = row.getSize();
         let rowOffset = startRange[1];
         let lgPatternFound = 0;
+        let digits = '';
         for (let x = 0; x < 6 && rowOffset < end; x++) {
             const bestMatch = UPCEReader.decodeDigit(row, counters, rowOffset, UPCEReader.L_AND_G_PATTERNS);
-            result += String.fromCharCode(('0'.charCodeAt(0) + bestMatch % 10));
+            digits += String.fromCharCode(('0'.charCodeAt(0) + bestMatch % 10));
             for (let counter of counters) {
                 rowOffset += counter;
             }
@@ -8559,8 +8560,8 @@ class UPCEReader extends UPCEANReader_1.default {
                 lgPatternFound |= 1 << (5 - x);
             }
         }
-        UPCEReader.determineNumSysAndCheckDigit(new StringBuilder_1.default(result), lgPatternFound);
-        return rowOffset;
+        const resultString = UPCEReader.determineNumSysAndCheckDigit(digits, lgPatternFound);
+        return { rowOffset, resultString };
     }
     decodeEnd(row, endStart) {
         return UPCEReader.findGuardPatternWithoutCounters(row, endStart, true, UPCEReader.MIDDLE_END_PATTERN);
@@ -8568,13 +8569,11 @@ class UPCEReader extends UPCEANReader_1.default {
     checkChecksum(s) {
         return UPCEANReader_1.default.checkChecksum(UPCEReader.convertUPCEtoUPCA(s));
     }
-    static determineNumSysAndCheckDigit(resultString, lgPatternFound) {
+    static determineNumSysAndCheckDigit(digits, lgPatternFound) {
         for (let numSys = 0; numSys <= 1; numSys++) {
             for (let d = 0; d < 10; d++) {
                 if (lgPatternFound === this.NUMSYS_AND_CHECK_DIGIT_PATTERNS[numSys][d]) {
-                    resultString.insert(0, ('0' + numSys));
-                    resultString.append(('0' + d));
-                    return;
+                    return String(numSys) + digits + String(d);
                 }
             }
         }
@@ -8584,39 +8583,18 @@ class UPCEReader extends UPCEANReader_1.default {
         return BarcodeFormat_1.default.UPC_E;
     }
     static convertUPCEtoUPCA(upce) {
-        const upceChars = upce.slice(1, 7).split('').map(x => x.charCodeAt(0));
-        const result = new StringBuilder_1.default();
-        result.append(upce.charAt(0));
-        let lastChar = upceChars[5];
-        switch (lastChar) {
-            case 0:
-            case 1:
-            case 2:
-                result.appendChars(upceChars, 0, 2);
-                result.append(lastChar);
-                result.append('0000');
-                result.appendChars(upceChars, 2, 3);
-                break;
-            case 3:
-                result.appendChars(upceChars, 0, 3);
-                result.append('00000');
-                result.appendChars(upceChars, 3, 2);
-                break;
-            case 4:
-                result.appendChars(upceChars, 0, 4);
-                result.append('00000');
-                result.append(upceChars[4]);
-                break;
-            default:
-                result.appendChars(upceChars, 0, 5);
-                result.append('0000');
-                result.append(lastChar);
-                break;
-        }
-        if (upce.length >= 8) {
-            result.append(upce.charAt(7));
-        }
-        return result.toString();
+        const c = upce.slice(1, 7);
+        const last = c.charAt(5);
+        let mid;
+        if (last === '0' || last === '1' || last === '2')
+            mid = c.slice(0, 2) + last + '0000' + c.slice(2, 5);
+        else if (last === '3')
+            mid = c.slice(0, 3) + '00000' + c.slice(3, 5);
+        else if (last === '4')
+            mid = c.slice(0, 4) + '00000' + c.charAt(4);
+        else
+            mid = c.slice(0, 5) + '0000' + last;
+        return upce.charAt(0) + mid + (upce.length >= 8 ? upce.charAt(7) : '');
     }
 }
 UPCEReader.MIDDLE_END_PATTERN = Int32Array.from([1, 1, 1, 1, 1, 1]);

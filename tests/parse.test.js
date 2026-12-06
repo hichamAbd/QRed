@@ -111,5 +111,18 @@ t('plain text and linkify', () => {
   assert.equal(linkify('see https://a.fr/x).')[1].v, 'https://a.fr/x');
   assert.equal(linkify('Order 2026-12-06 #12345').length, 1);
   assert.equal(parse('ABC-123', 'CODE_128').kind, 'text');
+  assert.equal(linkify('0150068458000459').length, 1); // not a phone number
+  assert.equal(linkify('call 0612345678.')[1].t, 'tel');
+  assert.equal(linkify('0612345678', { noPhones: true }).length, 1);
+});
+t('mail codes, shipping labels, Codabar, GTIN-14', () => {
+  assert.equal(parse('60202', 'POSTNET').title, 'ZIP 60202');
+  const rm = parse('NG250PR9Z', 'RM4SCC'); assert.equal(rm.title, 'NG25 0PR'); assert.equal(f(rm, 'Delivery point'), '9Z');
+  assert.equal(f(parse('1112345678', 'AUSPOST'), 'Delivery point ID'), '12345678');
+  const mx = parse('[)>\u001e01\u001d9651147\u001d840\u001d001\u001d1Z00004951\u001dUPSN', 'MAXICODE');
+  assert.equal(mx.kind, 'shipping'); assert.equal(f(mx, 'Country'), 'United States'); assert.equal(f(mx, 'Tracking number'), '1Z00004951');
+  assert.equal(parse('A1234567A', 'CODABAR').title, '1234567');
+  assert.equal(parse('0150068458000459', 'CODE_128').label, 'Case of products (GTIN-14)');
+  assert.equal(parse('02100074', 'UPC_E').kind, 'product');
 });
 console.log(`parse: ${n} groups passed`);

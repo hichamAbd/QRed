@@ -184,11 +184,12 @@ a.btn { text-decoration: none; }
 .k-url, .k-link { --k: #007aff; } .k-wifi { --k: #12a4bd; } .k-contact, .k-sms, .k-tel { --k: #28b14c; }
 .k-event { --k: #ff3b30; } .k-geo { --k: #ff8a00; } .k-email { --k: #5e5ce6; } .k-otp { --k: #af52de; }
 .k-crypto { --k: #ff9500; } .k-payment { --k: #0a9396; } .k-product, .k-book, .k-gs1 { --k: #a2845e; }
-.k-boarding { --k: #5856d6; } .k-text { --k: #8e8e93; }
+.k-boarding { --k: #5856d6; } .k-text { --k: #8e8e93; } .k-postal { --k: #d4a017; } .k-shipping { --k: #8b5e3c; }
 @media (prefers-color-scheme: dark) {
   .k-url, .k-link { --k: #409cff; } .k-wifi { --k: #40c8e0; } .k-contact, .k-sms, .k-tel { --k: #30d158; }
   .k-event { --k: #ff6961; } .k-geo { --k: #ffa340; } .k-email { --k: #7d7aff; } .k-otp { --k: #da8fff; }
   .k-payment { --k: #3cc6c9; } .k-product, .k-book, .k-gs1 { --k: #c4a77d; } .k-boarding { --k: #7d7aff; } .k-text { --k: #aeaeb2; }
+  .k-postal { --k: #f0c040; } .k-shipping { --k: #c49a6c; }
 }
 
 .search {

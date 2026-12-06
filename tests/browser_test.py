@@ -22,6 +22,8 @@ EXPECT = {  # photo -> expected kinds (in any order)
     'qr_url.png': ['url'], 'photo_wifi.jpg': ['wifi'], 'multi.jpg': ['product', 'contact', 'gs1'], 'ean13.png': ['product'],
     'aztec_boarding.png': ['boarding'], 'small_qr.jpg': ['text'], 'inverted.png': ['otp'], 'ean_vertical.png': ['book'],
     'nocode.jpg': [], 'sepa.png': ['payment'], 'two_qr.png': ['url', 'geo'],
+    # Code 11, Industrial 2 of 5, MSI (text), POSTNET and Royal Mail (mail codes), UPC-E (product)
+    'extra_kinds.png': ['text', 'text', 'text', 'postal', 'postal', 'product'],
 }
 fails = 0
 def check(cond, msg):
@@ -66,7 +68,7 @@ async def main():
             await close_result(pg)
         hist = await pg.evaluate("JSON.parse(localStorage.getItem('qred-history')).map(x => x.format + ' ' + x.text.slice(0, 24))")
         n = len(hist)
-        check(n == 12, f'history has every code found, the repeated EAN once ({n}): {hist}')
+        check(n == 18, f'history has every code found, the repeated EAN once ({n}): {hist}')
         check(await pg.is_visible('#last-scan'), 'last scan shows on Scan')
         await shot(pg, 'ios-scan-with-last')
 
@@ -124,7 +126,8 @@ async def main():
         check('Add to Home Screen' in txt and 'Open as Web App' in txt and 'Safari' in txt, 'iPhone steps')
         await shot(pg, 'ios-install')
         await pg.keyboard.press('Escape'); await pg.wait_for_timeout(500)
-        for ver, expect in [(2, 'Version 2 is available'), (1, 'latest version'), (None, 'offline')]:
+        cur = await pg.evaluate('window.QRED.version')
+        for ver, expect in [(cur + 1, f'Version {cur + 1} is available'), (cur, 'latest version'), (None, 'offline')]:
             await pg.unroute('**/version.json')
             if ver is None: await pg.route('**/version.json', lambda r: r.abort())
             else:
@@ -134,7 +137,7 @@ async def main():
             await pg.click('#btn-update'); await pg.wait_for_timeout(500)
             st = await pg.text_content('#update-status')
             check(expect in st, f'update check ({ver}): {st.strip()}')
-            if ver == 2: await shot(pg, 'ios-update')
+            if ver == cur + 1: await shot(pg, 'ios-update')
             await pg.keyboard.press('Escape'); await pg.wait_for_timeout(500)
         await pg.unroute('**/version.json')
 
@@ -160,13 +163,13 @@ async def main():
 
         print('Android look, dark, Chrome\'s own barcode reader')
         mock = """window.BarcodeDetector = class { static async getSupportedFormats() { return ['qr_code','ean_13']; }
-          async detect() { return [{ rawValue: 'https://example.org/a', format: 'qr_code', cornerPoints: [{x:10,y:10},{x:200,y:10},{x:200,y:200},{x:10,y:200}] }]; } };"""
+          async detect() { return [{ rawValue: 'https://www.cafe-lumiere.fr/menu?table=12', format: 'qr_code', cornerPoints: [{x:10,y:10},{x:200,y:10},{x:200,y:200},{x:10,y:200}] }]; } };"""
         ctx, pg, errs = await new_ctx(b, ua=ANDROID, scheme='dark', init=mock)
         await pg.goto(URL); await pg.wait_for_timeout(400)
         check(await pg.evaluate("document.documentElement.classList.contains('android')"), 'android look')
         await shot(pg, 'android-scan')
         got = await scan(pg, 'qr_url.png')
-        check(got == ['url'], 'native reader result shown')
+        check(got == ['url'], 'native reader result shown, merged with the worker\'s')
         await shot(pg, 'android-result')
         await close_result(pg)
         await pg.click('#btn-install'); await pg.wait_for_timeout(400)
