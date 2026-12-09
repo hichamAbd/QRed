@@ -14,7 +14,11 @@ function getWorker() {
       if (e.data.partial) { if (p.onPartial) p.onPartial(e.data); return; }
       pending.delete(e.data.id); p.resolve(e.data);
     };
-    worker.onerror = () => { for (const [id, p] of pending) { pending.delete(id); p.resolve({ error: 'worker', results: [] }); } worker = null; };
+    worker.onerror = (e) => {
+      const why = (e && e.message) || 'the reader stopped';
+      for (const [id, p] of pending) { pending.delete(id); p.resolve({ error: why, failed: true, results: [] }); }
+      worker = null;
+    };
   }
   return worker;
 }
@@ -62,15 +66,29 @@ export async function scanFile(file, onPartial) {
   if (!w0 || !h0) throw new Error('image');
   const s = Math.min(1, MAX_SIDE / Math.max(w0, h0));
   const w = Math.round(w0 * s); const h = Math.round(h0 * s);
+  // Shrink in halves with the browser's best smoothing: one big jump (a 12 MP iPhone photo
+  // down to 2048 px) can alias fine detail, such as a photographed screen's pixel grid,
+  // into stripes that hide a code.
+  let src = bmp; let sw = w0; let sh = h0; const temps = [];
+  while (sw / 2 >= w * 1.05 && sh / 2 >= h * 1.05) {
+    const t = document.createElement('canvas'); t.width = Math.round(sw / 2); t.height = Math.round(sh / 2);
+    const tc = t.getContext('2d'); tc.imageSmoothingEnabled = true; tc.imageSmoothingQuality = 'high';
+    tc.drawImage(src, 0, 0, t.width, t.height);
+    temps.push(t); src = t; sw = t.width; sh = t.height;
+  }
   const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(bmp, 0, 0, w, h);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, w, h);
+  for (const t of temps) t.width = t.height = 0;
   // Chrome's own reader (Android) answers first; the worker still looks for what it missed
   // (several codes on a page, kinds it doesn't know), and the two lists are merged.
   const native = (await nativeDetect(canvas, w, h)) || [];
   if (native.length && onPartial) onPartial(native);
   const rgba = ctx.getImageData(0, 0, w, h).data.buffer;
   const r = await ask({ type: 'decode', w, h, rgba }, [rgba], (m) => { if (onPartial) onPartial([...native, ...(m.results || [])]); });
+  // the reader crashed (not "no code in the photo"): say so, unless something was found anyway
+  if ((r.failed || r.error) && !native.length && !(r.results || []).length) { const err = new Error(r.error || 'reader'); err.reader = true; throw err; }
   const seen = new Set(); const results = [];
   for (const x of [...native, ...(r.results || [])]) { const k = x.format + '\u0000' + x.text; if (!seen.has(k)) { seen.add(k); results.push(x); } }
   if (bmp.close) bmp.close();

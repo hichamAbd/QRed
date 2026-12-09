@@ -397,6 +397,7 @@ function readPatches(base, boxes, state, flush) {
     const t = now();
     const P = patch(base, r, true);
     let added = findAll(r.kind === 'linV' ? rotated(P) : P, { only: fam(r) }, state);
+    if (!added) added = findAll(r.kind === 'linV' ? rotated(P) : P, { only: fam(r), invert: true }, state); // light on dark
     if (!added && r.kind === 'other' && Math.max(r.w, r.h) > 3 * Math.min(r.w, r.h) && Math.min(r.inner[3] - r.inner[1], r.inner[2] - r.inner[0]) < 24) { stat('skip', t, 0); continue; }
     stat('quick', t, added);
     if (!added) left.push(r);
@@ -494,9 +495,12 @@ function decode(msg, post) {
   findAll(L1, {}, state); stat('L1', tq, 0); tq = now();
   if (base.w > L1.w * 1.2 || base.h > L1.h * 1.2) findAll(base, {}, state);
   stat('full', tq, 0);
+  // light codes on a dark background (screens, dark menus and labels): always looked for,
+  // even when a dark-on-light code was already found
+  findAll(L1, { invert: true }, state);
   if (!state.found.length) {
     findAll(L1, { global: true }, state);
-    if (!state.found.length) findAll(L1, { invert: true }, state);
+    if (!state.found.length) findAll(L1, { invert: true, global: true }, state);
     if (!state.found.length) findAll(rotated(L1), {}, state);
   }
   let sent = 0; let lastPost = 0;

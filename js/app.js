@@ -2,7 +2,7 @@
 import { parse, linkify, formatName, isLinear } from './parse.js';
 import { scanFile, encodeQR, warmUp } from './scan.js';
 
-const APP_VERSION = 2; // also in version.json and the cache name in sw.js: bump all three together
+const APP_VERSION = 3; // also in version.json and the cache name in sw.js: bump all three together
 const LOOK = window.QRED_LOOK || 'ios';
 const KEY = 'qred-history';
 const MAX_HISTORY = 300;
@@ -280,7 +280,8 @@ async function runScan(file, source) {
     else { const m = $('result-body').querySelector('.more'); if (m) m.remove(); }
   } catch (e) {
     if (mySeq !== scanSeq) return;
-    model.more = false; model.state = model.results.length ? 'done' : 'error';
+    model.more = false; model.state = model.results.length ? 'done' : e && e.reader ? 'crash' : 'error';
+    model.detail = e && e.message ? String(e.message).slice(0, 160) : '';
     renderResult(model, true);
   }
 }
@@ -345,15 +346,18 @@ function outline(r, iw, ih) {
 function renderResult(model, keepScroll) {
   const body = $('result-body'); const top = body.scrollTop; body.textContent = '';
   const n = model.results.length;
-  const title = model.state === 'reading' ? 'Reading…' : model.state === 'done' ? (n > 1 ? `${n} codes` : model.results[0].parsed.label) : 'No code found';
+  const title = model.state === 'reading' ? 'Reading…' : model.state === 'done' ? (n > 1 ? `${n} codes` : model.results[0].parsed.label) : model.state === 'crash' ? 'Something went wrong' : 'No code found';
   $('result-heading').textContent = title;
   if (model.photo) body.append(photoView(model));
   if (model.state === 'reading') {
     body.append(h('div', { class: 'reading', role: 'status' }, h('div', { class: 'spinner' }), 'Looking for codes…'));
-  } else if (model.state === 'none' || model.state === 'error') {
+  } else if (model.state === 'none' || model.state === 'error' || model.state === 'crash') {
+    const head = { none: 'No code found', error: 'This photo couldn’t be opened', crash: 'QRed couldn’t read this photo' }[model.state];
+    const tip = { none: 'Try again a little closer, with the code flat, in focus and well lit.', error: 'Try another photo, or take a new one.', crash: 'The reader stopped before it finished. Close QRed completely, open it again and retry.' }[model.state];
     body.append(h('div', { class: 'none-found' },
-      h('h3', null, model.state === 'error' ? 'This photo couldn’t be opened' : 'No code found'),
-      h('p', null, model.state === 'error' ? 'Try another photo, or take a new one.' : 'Try again a little closer, with the code flat, in focus and well lit.'),
+      h('h3', null, head),
+      h('p', null, tip),
+      model.state === 'crash' && model.detail ? h('p', { class: 'crash-detail' }, 'Details: ' + model.detail) : null,
       h('div', { class: 'actions-stack' },
         h('button', { class: 'btn btn-primary btn-lg', type: 'button', onclick: () => $('in-camera').click() }, icon('camera'), h('span', null, 'Take another photo')),
         h('button', { class: 'btn btn-tinted btn-lg', type: 'button', onclick: () => $('in-photos').click() }, icon('photo'), h('span', null, 'Choose from Photos')))));

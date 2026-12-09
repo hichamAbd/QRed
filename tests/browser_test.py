@@ -22,6 +22,8 @@ EXPECT = {  # photo -> expected kinds (in any order)
     'qr_url.png': ['url'], 'photo_wifi.jpg': ['wifi'], 'multi.jpg': ['product', 'contact', 'gs1'], 'ean13.png': ['product'],
     'aztec_boarding.png': ['boarding'], 'small_qr.jpg': ['text'], 'inverted.png': ['otp'], 'ean_vertical.png': ['book'],
     'nocode.jpg': [], 'sepa.png': ['payment'], 'two_qr.png': ['url', 'geo'],
+    # a gold QR on a dark tablet screen next to a printed dark barcode: both must be found
+    'screen_qr.jpg': ['url', 'product'],
     # Code 11, Industrial 2 of 5, MSI (text), POSTNET and Royal Mail (mail codes), UPC-E (product)
     'extra_kinds.png': ['text', 'text', 'text', 'postal', 'postal', 'product'],
 }
@@ -68,7 +70,7 @@ async def main():
             await close_result(pg)
         hist = await pg.evaluate("JSON.parse(localStorage.getItem('qred-history')).map(x => x.format + ' ' + x.text.slice(0, 24))")
         n = len(hist)
-        check(n == 18, f'history has every code found, the repeated EAN once ({n}): {hist}')
+        check(n == 20, f'history has every code found, the repeated EAN once ({n}): {hist}')
         check(await pg.is_visible('#last-scan'), 'last scan shows on Scan')
         await shot(pg, 'ios-scan-with-last')
 
@@ -153,6 +155,16 @@ async def main():
         check(got == ['url'], 'scans offline')
         await ctx.set_offline(False)
         check(not errs, f'no console errors {errs}')
+        await ctx.close()
+
+        print('A reader that stops says so (not "No code found")')
+        ctx, pg, errs = await new_ctx(b)
+        await ctx.route('**/js/decode-worker.js', lambda r, req: r.fulfill(status=200, content_type='text/javascript', body="throw new Error('test stop');"))
+        await pg.goto(URL); await pg.wait_for_timeout(400)
+        await scan(pg, 'qr_url.png')
+        head = await pg.text_content('#result-body .none-found h3')
+        check('couldn’t read this photo' in head, f'crash message: {head}')
+        await shot(pg, 'ios-reader-stopped')
         await ctx.close()
 
         print('Home screen mode hides the install button')

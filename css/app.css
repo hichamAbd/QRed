@@ -325,6 +325,7 @@ a.btn { text-decoration: none; }
 .none-found .actions-stack { margin-top: 0; }
 .more { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 6px 0 14px; font-size: 14px; color: var(--label-2); }
 .spinner-sm { width: 16px; height: 16px; border-width: 2px; }
+.none-found .crash-detail { font-size: 13px; font-family: var(--mono); margin-top: -8px; }
 .found-count { margin: 0 4px 10px; font-size: 15px; color: var(--label-2); }
 
 .rcard { background: var(--sheet-card); border-radius: var(--r-card); padding: 16px; margin-bottom: 14px; }

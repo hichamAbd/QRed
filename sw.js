@@ -1,5 +1,5 @@
 // Offline copy of QRed. Bump CACHE with every change (same number as APP_VERSION in js/app.js and version.json).
-const CACHE = 'qred-v2';
+const CACHE = 'qred-v3';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/platform.js', 'js/app.js', 'js/parse.js', 'js/scan.js', 'js/decode-worker.js', 'js/extra-readers.js', 'js/vendor/zxing.js',
@@ -7,7 +7,8 @@ const FILES = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
+  // 'reload' skips the browser's own short-term cache, so an update never mixes old and new files
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
 });
 self.addEventListener('activate', (e) => {
   // Only touch QRed's own caches: other apps share this web address.

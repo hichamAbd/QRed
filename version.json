@@ -1,1 +1,1 @@
-{"version": 2, "notes": "Reads every code on a busy page, more barcode kinds (Code 11, MSI, 2 of 5, MaxiCode, UK, US and Australian mail codes) and fixes UPC-E."}
+{"version": 3, "notes": "Better with light codes on dark screens and photos of screens; says so if the reader stops instead of showing No code found."}

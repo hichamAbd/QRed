@@ -61,8 +61,8 @@ t('email sms tel', () => {
   assert.equal(parse('john@acme.fr').kind, 'email');
 });
 t('otp', () => {
-  const r = parse('otpauth://totp/GitHub:hicham?secret=JBSWY3DPEHPK3PXP&issuer=GitHub');
-  assert.equal(r.kind, 'otp'); assert.equal(r.title, 'GitHub'); assert.equal(f(r, 'Account'), 'hicham');
+  const r = parse('otpauth://totp/GitHub:alex?secret=JBSWY3DPEHPK3PXP&issuer=GitHub');
+  assert.equal(r.kind, 'otp'); assert.equal(r.title, 'GitHub'); assert.equal(f(r, 'Account'), 'alex');
   assert.equal(f(r, 'Secret key'), 'JBSWY3DPEHPK3PXP');
 });
 t('crypto, sepa, swiss, emv, upi', () => {
