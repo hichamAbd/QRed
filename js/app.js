@@ -2,7 +2,7 @@
 import { parse, linkify, formatName, isLinear } from './parse.js';
 import { scanFile, encodeQR, warmUp } from './scan.js';
 
-const APP_VERSION = 3; // also in version.json and the cache name in sw.js: bump all three together
+const APP_VERSION = 4; // also in version.json and the cache name in sw.js: bump all three together
 const LOOK = window.QRED_LOOK || 'ios';
 const KEY = 'qred-history';
 const MAX_HISTORY = 300;
@@ -643,4 +643,4 @@ function renderInstall() {
 // ---------- start ----------
 renderHistory(); renderLast(); updateInstall(); updateMake(); onScroll();
 if ('requestIdleCallback' in window) requestIdleCallback(() => warmUp(), { timeout: 2500 }); else setTimeout(warmUp, 1200);
-window.QRED = { version: APP_VERSION, look: LOOK }; // for tests
+window.QRED = { version: APP_VERSION, look: LOOK, reader: warmUp }; // for tests

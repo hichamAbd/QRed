@@ -24,6 +24,8 @@ EXPECT = {  # photo -> expected kinds (in any order)
     'nocode.jpg': [], 'sepa.png': ['payment'], 'two_qr.png': ['url', 'geo'],
     # a gold QR on a dark tablet screen next to a printed dark barcode: both must be found
     'screen_qr.jpg': ['url', 'product'],
+    # a product barcode turned 35 degrees, half in shadow (QRed's any-angle step)
+    'angled_barcode.jpg': ['product'],
     # Code 11, Industrial 2 of 5, MSI (text), POSTNET and Royal Mail (mail codes), UPC-E (product)
     'extra_kinds.png': ['text', 'text', 'text', 'postal', 'postal', 'product'],
 }
@@ -63,6 +65,8 @@ async def main():
         ctx, pg, errs = await new_ctx(b)
         await pg.goto(URL); await pg.wait_for_timeout(400)
         await shot(pg, 'ios-scan-empty')
+        info = await pg.evaluate('window.QRED.reader()')
+        check(info.get('cpp') is True, f'zxing-cpp (WebAssembly) runs in the worker: {info}')
         for name, kinds in EXPECT.items():
             got = await scan(pg, name)
             check(sorted(got) == sorted(kinds), f'{name}: {got}')
@@ -70,7 +74,8 @@ async def main():
             await close_result(pg)
         hist = await pg.evaluate("JSON.parse(localStorage.getItem('qred-history')).map(x => x.format + ' ' + x.text.slice(0, 24))")
         n = len(hist)
-        check(n == 20, f'history has every code found, the repeated EAN once ({n}): {hist}')
+        check(n == 21, f'history has every code found, the repeated EAN once ({n}): {hist}')
+        check(any('Café Lumi' in h for h in hist), 'accented Wi-Fi name read right (UTF-8, not "CafÃ©")')
         check(await pg.is_visible('#last-scan'), 'last scan shows on Scan')
         await shot(pg, 'ios-scan-with-last')
 
@@ -153,6 +158,8 @@ async def main():
         check(await pg.is_visible('#btn-camera'), 'opens offline')
         got = await scan(pg, 'qr_url.png')
         check(got == ['url'], 'scans offline')
+        info = await pg.evaluate('window.QRED.reader()')
+        check(info.get('cpp') is True, f'zxing-cpp loads offline too: {info}')
         await ctx.set_offline(False)
         check(not errs, f'no console errors {errs}')
         await ctx.close()
@@ -198,6 +205,8 @@ async def main():
         for look, ua in [('ios', IOS), ('android', ANDROID)]:
             ctx, pg, errs = await new_ctx(b, ua=ua, width=320, csp_off=False)
             await pg.goto(URL); await pg.wait_for_timeout(400)
+            info = await pg.evaluate('window.QRED.reader()')
+            check(info.get('cpp') is True, f'{look}: zxing-cpp runs with the real content security policy: {info}')
             await pg.set_input_files('#in-photos', os.path.join(IMG, 'multi.jpg'))
             await pg.wait_for_selector('#result-body .rcard', timeout=60000); await pg.wait_for_timeout(2500)
             await shot(pg, f'{look}-320-result')

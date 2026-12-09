@@ -1,8 +1,8 @@
 // Offline copy of QRed. Bump CACHE with every change (same number as APP_VERSION in js/app.js and version.json).
-const CACHE = 'qred-v3';
+const CACHE = 'qred-v4';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/platform.js', 'js/app.js', 'js/parse.js', 'js/scan.js', 'js/decode-worker.js', 'js/extra-readers.js', 'js/vendor/zxing.js',
+  'js/platform.js', 'js/app.js', 'js/parse.js', 'js/scan.js', 'js/decode-worker.js', 'js/extra-readers.js', 'js/vendor/zxing.js', 'js/vendor/zxing-cpp.wasm',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png',
 ];
 

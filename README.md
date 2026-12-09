@@ -25,4 +25,4 @@ Your history of codes is kept in this browser's storage on your phone, and nowhe
 
 ## Credits
 
-Barcode reading and QR drawing by [ZXing](https://github.com/zxing-js/library) (Apache License 2.0).
+Barcode reading by [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) (built for WebAssembly) and [ZXing for JavaScript](https://github.com/zxing-js/library), which also draws the QR codes. Both are under the Apache License 2.0; the WebAssembly build also uses parts of [LLVM](https://llvm.org) and [wasi-libc](https://github.com/WebAssembly/wasi-libc) (licences in `js/vendor`).

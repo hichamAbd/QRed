@@ -1,7 +1,8 @@
-// Reads barcodes off the main thread with ZXing (plus QRed's own readers for the kinds
-// ZXing doesn't know), and draws QR codes for Make.
-// Messages in:  {id, type:'decode', w, h, rgba (ArrayBuffer)}  ->  {id, partial?, results:[{text, format, points:[[u,v]...]}]}
+// Reads barcodes off the main thread with zxing-cpp (WebAssembly) and ZXing-js (plus QRed's
+// own readers for the kinds ZXing doesn't know), and draws QR codes for Make.
+// Messages in:  {id, type:'decode', w, h, rgba (ArrayBuffer)}  ->  {id, partial?, results:[{text, format, points:[[u,v]...], via}]}
 //               {id, type:'encode', text}                       ->  {id, size, data (Uint8Array 0/1)} or {id, error}
+//               {id, type:'ping'}                               ->  {id, ok, cpp (zxing-cpp runs)}
 // Points come back as fractions of the image width and height (0..1).
 importScripts('vendor/zxing.js', 'extra-readers.js');
 const Z = self.ZXing;
@@ -9,6 +10,86 @@ const X = self.QRedExtra;
 const ONE_D = new Set(['EAN_13', 'EAN_8', 'UPC_A', 'UPC_E', 'CODE_128', 'CODE_39', 'CODE_93', 'ITF', 'CODABAR', 'RSS_14', 'RSS_EXPANDED',
   'CODE_11', 'MSI', 'PLESSEY', 'INDUSTRIAL_25', 'IATA_25', 'POSTNET', 'RM4SCC', 'KIX', 'AUSPOST']);
 const now = () => performance.now();
+
+// ---------- zxing-cpp (WebAssembly) ----------
+// The C++ ZXing (github.com/zxing-cpp/zxing-cpp, Apache 2.0) built for WebAssembly
+// (vendor/zxing-cpp.wasm, see vendor/README.md): better finders than the JavaScript port,
+// and fast. It reads first; ZXing-js and QRed's own readers then look for what it missed.
+// If the phone can't run it, everything works as before with the JavaScript readers.
+const CPP_FORMATS = 'QRCodeModel1,QRCodeModel2,DataMatrix,AztecCode,PDF417,CompactPDF417,MaxiCode,EAN13,EAN8,UPCA,UPCE,ISBN,Code128,Code39,Code93,ITF,Codabar,DataBar,DataBarExp,DataBarLtd';
+const CPP = { mod: null, ex: null, fails: 0 };
+const cppReady = (async () => {
+  try {
+    if (typeof WebAssembly !== 'object') return;
+    const bytes = self.QRED_WASM || await (await fetch('vendor/zxing-cpp.wasm')).arrayBuffer();
+    CPP.mod = await WebAssembly.compile(bytes);
+    cppStart();
+  } catch (e) { CPP.mod = null; CPP.ex = null; }
+})();
+function cppStart() {
+  const wasi = { fd_close: () => 0, fd_seek: () => 0, fd_write: () => 0, poll_oneoff: () => 0, proc_exit: () => { throw new Error('exit'); } };
+  const inst = new WebAssembly.Instance(CPP.mod, { wasi_snapshot_preview1: new Proxy(wasi, { get: (t, k) => t[k] || (() => 0) }) });
+  inst.exports._initialize();
+  CPP.ex = inst.exports;
+}
+function cppName(f) {
+  if (f.startsWith('QR Code')) return 'QR_CODE';
+  if (f === 'Data Matrix') return 'DATA_MATRIX';
+  if (f.startsWith('Aztec')) return 'AZTEC';
+  if (f.includes('PDF417')) return 'PDF_417';
+  if (f === 'MaxiCode') return 'MAXICODE';
+  if (f === 'EAN-13' || f === 'ISBN') return 'EAN_13';
+  if (f === 'EAN-8') return 'EAN_8';
+  if (f === 'UPC-A') return 'UPC_A';
+  if (f === 'UPC-E') return 'UPC_E';
+  if (f.startsWith('Code 128')) return 'CODE_128';
+  if (f.startsWith('Code 39') || f === 'Code 32' || f === 'Pharmazentralnummer') return 'CODE_39';
+  if (f === 'Code 93') return 'CODE_93';
+  if (f.startsWith('ITF')) return 'ITF';
+  if (f === 'Codabar') return 'CODABAR';
+  if (f.startsWith('DataBar Exp')) return 'RSS_EXPANDED';
+  if (f.startsWith('DataBar')) return 'RSS_14';
+  return null;
+}
+// Same text conventions as the JavaScript readers, so the result cards don't change.
+function cppResult(r) {
+  let format = cppName(r.f); let text = r.t;
+  if (!format) return null;
+  if (format === 'EAN_13' && text.length === 13 && text[0] === '0') { format = 'UPC_A'; text = text.slice(1); }
+  else if (format === 'UPC_E') text = r.e || (/^0\d{12}$/.test(text) ? text.slice(1) : text); // the 8 digits printed under it
+  else if (format === 'RSS_14' && /^01\d{14}$/.test(text)) text = text.slice(2);
+  else if (format === 'RSS_EXPANDED' && r.h) text = r.h;
+  const pts = []; for (let i = 0; i < 8; i += 2) pts.push([r.p[i], r.p[i + 1]]);
+  return { text, format, pts };
+}
+// Reads a luminance image with zxing-cpp. flags: 1 try harder, 2 turned, 4 inverted, 8 smaller copies, 32 denoise
+function cppRead(L, flags, formats) {
+  if (!CPP.ex) return null;
+  const E = CPP.ex; const n = L.w * L.h;
+  try {
+    const p = E.zx_malloc(n); new Uint8Array(E.memory.buffer, p, n).set(L.lum);
+    const fs = new TextEncoder().encode((formats || CPP_FORMATS) + '\0'); const fp = E.zx_malloc(fs.length);
+    new Uint8Array(E.memory.buffer, fp, fs.length).set(fs);
+    const rp = E.zx_read(p, L.w, L.h, flags, 0, fp);
+    const m = new Uint8Array(E.memory.buffer); let e = rp; while (m[e]) e++;
+    const json = new TextDecoder().decode(m.subarray(rp, e));
+    E.zx_free(p); E.zx_free(fp);
+    const r = JSON.parse(json);
+    return Array.isArray(r) ? r.map(cppResult).filter(Boolean) : [];
+  } catch (err) {
+    // a crash inside the module: start a fresh copy (or give up on it after a few)
+    CPP.ex = null;
+    if (++CPP.fails < 4) try { cppStart(); } catch (e2) { CPP.ex = null; }
+    return null;
+  }
+}
+// Records what zxing-cpp found in L; returns how many were new.
+function cppFind(L, flags, state, formats) {
+  const t = now(); const res = cppRead(L, flags, formats); let added = 0;
+  for (const r of res || []) if (record(state, r.text, r.format, r.pts, L, true)) added++;
+  stat('cpp', t, added);
+  return added;
+}
 
 // Readers: a quick one for most passes, a thorough one ("try harder") as a last resort,
 // and a MaxiCode one used only on single patches. Micro QR is left out: in tests it
@@ -45,20 +126,27 @@ function toLum(rgba, w, h) {
   return out;
 }
 
-// Area-average downscale. Each level knows how to map its points back to the photo (0..1).
+// Area-average downscale (rows, then columns: each source pixel read twice). Each level
+// knows how to map its points back to the photo (0..1).
 function scaled(base, maxSide) {
   const s = Math.min(1, maxSide / Math.max(base.w, base.h));
   if (s >= 0.999) return { ...base };
   const w = Math.max(1, Math.round(base.w * s)); const h = Math.max(1, Math.round(base.h * s));
-  const out = new Uint8ClampedArray(w * h); const fx = base.w / w; const fy = base.h / h;
+  const fx = base.w / w; const fy = base.h / h; const src = base.lum; const bw = base.w;
+  const xa = new Int32Array(w); const xb = new Int32Array(w);
+  for (let x = 0; x < w; x++) { xa[x] = Math.floor(x * fx); xb[x] = Math.max(xa[x] + 1, Math.min(bw, Math.floor((x + 1) * fx))); }
+  const tmp = new Float32Array(w * base.h);
+  for (let y = 0; y < base.h; y++) {
+    const row = y * bw; const o = y * w;
+    for (let x = 0; x < w; x++) { let t = 0; const b = xb[x]; for (let xx = xa[x]; xx < b; xx++) t += src[row + xx]; tmp[o + x] = t / (b - xa[x]); }
+  }
+  const out = new Uint8ClampedArray(w * h); const acc = new Float32Array(w);
   for (let y = 0; y < h; y++) {
-    const y0 = Math.floor(y * fy); const y1 = Math.max(y0 + 1, Math.floor((y + 1) * fy));
-    for (let x = 0; x < w; x++) {
-      const x0 = Math.floor(x * fx); const x1 = Math.max(x0 + 1, Math.floor((x + 1) * fx));
-      let sum = 0; let n = 0;
-      for (let yy = y0; yy < y1; yy++) { const row = yy * base.w; for (let xx = x0; xx < x1; xx++) { sum += base.lum[row + xx]; n++; } }
-      out[y * w + x] = sum / n;
-    }
+    const y0 = Math.floor(y * fy); const y1 = Math.max(y0 + 1, Math.min(base.h, Math.floor((y + 1) * fy)));
+    acc.fill(0);
+    for (let yy = y0; yy < y1; yy++) { const r = yy * w; for (let x = 0; x < w; x++) acc[x] += tmp[r + x]; }
+    const n = y1 - y0; const o = y * w;
+    for (let x = 0; x < w; x++) out[o + x] = acc[x] / n;
   }
   const bm = base.map;
   return { lum: out, w, h, map: (x, y) => bm(x * fx, y * fy) };
@@ -118,6 +206,84 @@ function sharpened(L) {
   return { ...L, lum: o };
 }
 const thresholded = (L, t) => ({ ...L, lum: L.lum.map((v) => (v < t ? 0 : 255)) });
+const inverted = (L) => ({ ...L, lum: L.lum.map((v) => 255 - v) });
+
+// Box blur, three times (close to a Gaussian); edges repeat. Columns are summed row by
+// row (running totals per column), which keeps memory access in order.
+function blurred(src, w, h, r) {
+  const n = 2 * r + 1; let a = Float32Array.from(src); let b = new Float32Array(src.length);
+  const ix = new Int32Array(w + n + 1); for (let i = 0; i < ix.length; i++) ix[i] = Math.min(w - 1, Math.max(0, i - r - 1));
+  const iy = new Int32Array(h + n + 1); for (let i = 0; i < iy.length; i++) iy[i] = Math.min(h - 1, Math.max(0, i - r - 1)) * w;
+  const acc = new Float32Array(w);
+  for (let pass = 0; pass < 3; pass++) {
+    for (let y = 0; y < h; y++) {
+      const row = y * w; let t = 0;
+      for (let k = 1; k <= n; k++) t += a[row + ix[k]];
+      for (let x = 0; x < w; x++) { b[row + x] = t / n; t += a[row + ix[x + n + 1]] - a[row + ix[x + 1]]; }
+    }
+    acc.fill(0);
+    for (let k = 1; k <= n; k++) { const row = iy[k]; for (let x = 0; x < w; x++) acc[x] += b[row + x]; }
+    for (let y = 0; y < h; y++) {
+      const row = y * w; const add = iy[y + n + 1]; const sub = iy[y + 1];
+      for (let x = 0; x < w; x++) { a[row + x] = acc[x] / n; acc[x] += b[add + x] - b[sub + x]; }
+    }
+  }
+  return a;
+}
+// Light evened out: each pixel placed between the darkest and brightest around it
+// (shadows across a code, glare, grey on grey). Worked out on 4x4 blocks (brightest and
+// darkest of each, so fine bars survive), spread over about r pixels, then smoothed.
+function evened(L, r) {
+  const B = 4; const W = L.w; const H = L.h; const lum = L.lum;
+  const gw = Math.ceil(W / B); const gh = Math.ceil(H / B);
+  const bmax = new Uint8Array(gw * gh); const bmin = new Uint8Array(gw * gh).fill(255);
+  for (let y = 0; y < H; y++) {
+    const row = (y >> 2) * gw; const off = y * W;
+    for (let x = 0; x < W; x++) {
+      const v = lum[off + x]; const k = row + (x >> 2);
+      if (v > bmax[k]) bmax[k] = v;
+      if (v < bmin[k]) bmin[k] = v;
+    }
+  }
+  const rr = Math.max(1, Math.round(r / B));
+  const spreadMax = (src) => {
+    const t = new Uint8Array(src.length); const o = new Uint8Array(src.length);
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+      let m = 0; const e = Math.min(gw - 1, x + rr);
+      for (let d = Math.max(0, x - rr); d <= e; d++) { const v = src[y * gw + d]; if (v > m) m = v; }
+      t[y * gw + x] = m;
+    }
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+      let m = 0; const e = Math.min(gh - 1, y + rr);
+      for (let d = Math.max(0, y - rr); d <= e; d++) { const v = t[d * gw + x]; if (v > m) m = v; }
+      o[y * gw + x] = m;
+    }
+    return blurred(o, gw, gh, Math.max(1, rr >> 1));
+  };
+  const inv = (a) => a.map((v) => 255 - v);
+  const hi = spreadMax(bmax); const loInv = spreadMax(inv(bmin)); // darkest = brightest of the inverse
+  // bilinear back to full size, with per-column tables
+  const x0s = new Int32Array(W); const x1s = new Int32Array(W); const txs = new Float32Array(W);
+  for (let x = 0; x < W; x++) { const fx = Math.min(gw - 1, Math.max(0, x / B - 0.5)); x0s[x] = fx | 0; x1s[x] = Math.min(gw - 1, (fx | 0) + 1); txs[x] = fx - (fx | 0); }
+  const o = new Uint8ClampedArray(lum.length);
+  for (let y = 0; y < H; y++) {
+    const fy = Math.min(gh - 1, Math.max(0, y / B - 0.5)); const y0 = fy | 0; const ty = fy - y0;
+    const a = y0 * gw; const c = Math.min(gh - 1, y0 + 1) * gw; const off = y * W;
+    for (let x = 0; x < W; x++) {
+      const x0 = x0s[x]; const x1 = x1s[x]; const tx = txs[x];
+      const hv = (hi[a + x0] + (hi[a + x1] - hi[a + x0]) * tx) * (1 - ty) + (hi[c + x0] + (hi[c + x1] - hi[c + x0]) * tx) * ty;
+      const lv = 255 - ((loInv[a + x0] + (loInv[a + x1] - loInv[a + x0]) * tx) * (1 - ty) + (loInv[c + x0] + (loInv[c + x1] - loInv[c + x0]) * tx) * ty);
+      const d = hv - lv; o[off + x] = d < 12 ? 255 : (255 * (lum[off + x] - lv)) / d;
+    }
+  }
+  return { ...L, lum: o };
+}
+// Sharper copy (blurry photos): the difference from a blurred copy, added back 1.5 times.
+function unsharp(L, r) {
+  const b = blurred(L.lum, L.w, L.h, r); const o = new Uint8ClampedArray(L.lum.length);
+  for (let i = 0; i < o.length; i++) o[i] = L.lum[i] + 1.5 * (L.lum[i] - b[i]);
+  return { ...L, lum: o };
+}
 
 // Paints over a found code so the next pass can find another one.
 function mask(L, pts, format, grow = 1) {
@@ -134,7 +300,8 @@ function mask(L, pts, format, grow = 1) {
   } else {
     // QR points are the centres of its corner squares, 3.5 modules in from the edge
     const size = Math.max(x1 - x0, y1 - y0, 12);
-    const pad = (format === 'QR_CODE' ? size * 0.27 : size * 0.06) * grow;
+    // ('corners': zxing-cpp gives the code's own corners, so only its quiet space is added)
+    const pad = (format === 'QR_CODE' ? size * 0.27 : format === 'corners' ? size * 0.1 : size * 0.06) * grow;
     x0 -= pad; x1 += pad; y0 -= pad; y1 += pad;
   }
   x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0));
@@ -143,14 +310,91 @@ function mask(L, pts, format, grow = 1) {
 }
 
 // Records a code once; returns true if it is new.
-function record(state, text, format, pts, L) {
-  const key = format + '\u0000' + text;
+// Short reads of kinds with weak or no check digits are usually bits of something else
+// (seen on photos with no code at all: a 4-digit ITF, a 1-letter Code 39, a 3-letter
+// Codabar; and a slanted ITF read only in part).
+function gs1Check(d) {
+  let t = 0; for (let i = d.length - 2, w = 3; i >= 0; i--, w = 4 - w) t += +d[i] * w;
+  return (10 - (t % 10)) % 10 === +d[d.length - 1];
+}
+function plausible(format, text) {
+  if (format === 'ITF') return /^\d+$/.test(text) && text.length >= 6 && text.length % 2 === 0;
+  if (format === 'CODE_39' || format === 'CODE_93') return text.trim().length >= 3;
+  if (format === 'CODABAR') return text.replace(/^[A-DTN*E]/i, '').replace(/[A-DTN*E]$/i, '').length >= 4;
+  return true;
+}
+// Kinds with no fixed length and no check digit (ITF, Code 39, Codabar) can be read in part
+// when the reader's row crosses a slanted code from its top edge to its bottom edge. The
+// bars there must run across the row that read them (their edges' direction, from the
+// structure tensor of the spot, within about 17 degrees: beyond that a row can leave the
+// bars before their end on codes about 3 times as long as tall).
+const VARLEN = new Set(['ITF', 'CODE_39', 'CODABAR']);
+function acrossBars(state, pts, L) {
+  const B = state.base; if (!B || pts.length < 2) return true;
+  const P = pts.map(([x, y]) => { const [u, v] = L.map(x, y); return [u * B.w, v * B.h]; });
+  const dx = P[1][0] - P[0][0]; const dy = P[1][1] - P[0][1]; const len = Math.hypot(dx, dy);
+  if (len < 16) return true;
+  const xs = P.map((p) => p[0]); const ys = P.map((p) => p[1]); const m = len * 0.08;
+  const x0 = Math.max(1, Math.floor(Math.min(...xs) - m)); const x1 = Math.min(B.w - 2, Math.ceil(Math.max(...xs) + m));
+  const y0 = Math.max(1, Math.floor(Math.min(...ys) - m)); const y1 = Math.min(B.h - 2, Math.ceil(Math.max(...ys) + m));
+  let jxx = 0; let jyy = 0; let jxy = 0; const lum = B.lum; const w = B.w;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const i = y * w + x; const gx = lum[i + 1] - lum[i - 1]; const gy = lum[i + w] - lum[i - w];
+    jxx += gx * gx; jyy += gy * gy; jxy += gx * gy;
+  }
+  if (jxx + jyy === 0 || Math.hypot(jxx - jyy, 2 * jxy) / (jxx + jyy) < 0.3) return true; // no clear direction: can't tell
+  const th = 0.5 * Math.atan2(2 * jxy, jxx - jyy); let d = Math.abs(th - Math.atan2(dy, dx)) % Math.PI;
+  if (d > Math.PI / 2) d = Math.PI - d;
+  return d < 0.3;
+}
+// Kinds whose check digit is weak or missing: when one comes from a reworked copy of the
+// photo (light evened out, sharpened, a cut-out turned upright) or from ZXing-js's EAN-8
+// and UPC-E readers (their usual false finds), a second, different look at the same spot
+// must give the same text.
+const WEAK_1D = new Set(['EAN_13', 'EAN_8', 'UPC_A', 'UPC_E', 'ITF', 'CODABAR', 'CODE_39']);
+const CPP_OF = { EAN_13: 'EAN13,UPCA', EAN_8: 'EAN8', UPC_A: 'UPCA,EAN13', UPC_E: 'UPCE', ITF: 'ITF', CODABAR: 'Codabar', CODE_39: 'Code39' };
+const AGAIN = [(E) => E, (E) => unsharp(E, 1), (E) => evened(E, 6)];
+function readAgain(format, text, pts, L, variants) {
+  if (!CPP.ex || pts.length < 2) return true;
+  const xs = pts.map((p) => p[0]); const ys = pts.map((p) => p[1]);
+  const len = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys), 20);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs) - len * 0.3)); const x1 = Math.min(L.w, Math.ceil(Math.max(...xs) + len * 0.3));
+  const y0 = Math.max(0, Math.floor(Math.min(...ys) - len * 0.4)); const y1 = Math.min(L.h, Math.ceil(Math.max(...ys) + len * 0.4));
+  if (x1 - x0 < 8 || y1 - y0 < 8) return false;
+  const C = crop(L, x0, y0, x1 - x0, y1 - y0); const E = C.w < 300 ? enlarged(C, 300 / C.w) : C;
+  for (const v of variants) {
+    const r = cppRead(v(E), 1 | 2 | 4, CPP_OF[format]);
+    if (!r) return true; // zxing-cpp crashed: keep the read
+    if (r.some((x) => x.text === text)) return true;
+  }
+  return false;
+}
+// The same code read by both ZXings can come in two spellings (UPC-A as EAN-13 with a
+// leading 0; DataBar with or without brackets and separators): one key for both.
+function keyOf(format, text) {
+  if (format === 'EAN_13' || format === 'UPC_A') return 'EANUPC\u0000' + text.replace(/^0+/, '');
+  if (format === 'RSS_14' || format === 'RSS_EXPANDED') return format + '\u0000' + text.replace(/[()\x1d]/g, '').replace(/^01(?=\d{14}$)/, '');
+  return format + '\u0000' + text;
+}
+function record(state, text, format, pts, L, corners) {
+  const key = keyOf(format, text);
   if (state.keys.has(key)) return false;
+  if (!plausible(format, text)) return false;
+  if (VARLEN.has(format) && !acrossBars(state, pts, L)) return false;
+  const chk = state.check; // {from, variants}: set while reworked copies are read
+  if (WEAK_1D.has(format) && (chk || (!corners && (format === 'EAN_8' || format === 'UPC_E')))) {
+    if (!readAgain(format, text, pts, (chk && chk.from) || L, chk ? chk.variants : AGAIN.slice(0, 1))) return false;
+  }
   state.keys.add(key);
   const norm = pts.map(([x, y]) => L.map(x, y));
-  state.found.push({ text, format, points: norm });
+  state.found.push({ text, format, points: norm, cpp: !!corners, via: state.stage }); // via: which step found it (tests)
   // hide it in the full picture too, so the passes that follow look for other codes
-  if (state.base && norm.length) mask(state.base, norm.map(([u, v]) => [u * state.base.w, v * state.base.h]), format);
+  if (state.base && norm.length) {
+    let px = norm.map(([u, v]) => [u * state.base.w, v * state.base.h]);
+    // a 1D code's corners can hug the few rows it was read on: paint the usual band instead
+    if (corners && ONE_D.has(format) && px.length === 4) px = [[(px[0][0] + px[3][0]) / 2, (px[0][1] + px[3][1]) / 2], [(px[1][0] + px[2][0]) / 2, (px[1][1] + px[2][1]) / 2]];
+    mask(state.base, px, corners && !ONE_D.has(format) ? 'corners' : format);
+  }
   return true;
 }
 
@@ -162,7 +406,7 @@ function findAll(L, opts, state) {
     if (!r) break;
     const format = Z.BarcodeFormat[r.getBarcodeFormat()];
     const pts = (r.getResultPoints() || []).filter(Boolean).map((p) => [p.getX(), p.getY()]);
-    const key = format + '\u0000' + r.getText();
+    const key = keyOf(format, r.getText());
     if (record(state, r.getText(), format, pts, L)) added++;
     else if (++repeats > 5) break;
     if (!pts.length) break;
@@ -172,6 +416,152 @@ function findAll(L, opts, state) {
   }
   return added;
 }
+
+// ---------- Barcodes at any angle ----------
+// Both ZXings read 1D codes along rows (and turned a quarter). A barcode photographed at
+// 30 degrees, in a shadow or light on dark is often missed. Here: find areas full of
+// parallel edges (structure tensor on small blocks), group neighbouring blocks with the
+// same angle, cut each group out of the photo turned upright (bars vertical), and read it
+// plain, with the light evened out, and inverted.
+function barAreas(S) {
+  const B = 8; const gw = Math.floor(S.w / B); const gh = Math.floor(S.h / B); const n = gw * gh;
+  const jxx = new Float32Array(n); const jyy = new Float32Array(n); const jxy = new Float32Array(n);
+  const lum = S.lum; const w = S.w;
+  for (let y = 1; y < gh * B - 1; y++) {
+    const row = (y / B | 0) * gw;
+    for (let x = 1; x < gw * B - 1; x++) {
+      const i = y * w + x; const gx = lum[i + 1] - lum[i - 1]; const gy = lum[i + w] - lum[i - w];
+      const k = row + (x / B | 0); jxx[k] += gx * gx; jyy[k] += gy * gy; jxy[k] += gx * gy;
+    }
+  }
+  const ang = new Float32Array(n); const ok = new Uint8Array(n); const strength = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const e = jxx[k] + jyy[k]; if (e < 60 * B * B) continue;
+    const d = Math.hypot(jxx[k] - jyy[k], 2 * jxy[k]); const coh = d / e;
+    if (coh < 0.72) continue;
+    ok[k] = 1; ang[k] = 0.5 * Math.atan2(2 * jxy[k], jxx[k] - jyy[k]); strength[k] = e * coh;
+  }
+  const close = (a, b) => { let d = Math.abs(a - b) % Math.PI; if (d > Math.PI / 2) d = Math.PI - d; return d < 0.26; };
+  const seen = new Uint8Array(n); const groups = [];
+  for (let k0 = 0; k0 < n; k0++) {
+    if (!ok[k0] || seen[k0]) continue;
+    const stack = [k0]; seen[k0] = 1; const cells = [];
+    while (stack.length) {
+      const k = stack.pop(); cells.push(k); const cx = k % gw; const cy = (k / gw) | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const x = cx + dx; const y = cy + dy; if (x < 0 || y < 0 || x >= gw || y >= gh) continue;
+        const kk = y * gw + x; if (ok[kk] && !seen[kk] && close(ang[kk], ang[k])) { seen[kk] = 1; stack.push(kk); }
+      }
+    }
+    if (cells.length < 5) continue;
+    // mean angle (doubled, so 179 and 1 degree agree)
+    let sx = 0; let sy = 0; let st = 0;
+    for (const k of cells) { sx += Math.cos(2 * ang[k]) * strength[k]; sy += Math.sin(2 * ang[k]) * strength[k]; st += strength[k]; }
+    const th = 0.5 * Math.atan2(sy, sx); const ux = Math.cos(th); const uy = Math.sin(th);
+    let a0 = Infinity; let a1 = -Infinity; let b0 = Infinity; let b1 = -Infinity;
+    for (const k of cells) {
+      const px = (k % gw + 0.5) * B; const py = (((k / gw) | 0) + 0.5) * B;
+      const a = px * ux + py * uy; const b = -px * uy + py * ux;
+      if (a < a0) a0 = a; if (a > a1) a1 = a; if (b < b0) b0 = b; if (b > b1) b1 = b;
+    }
+    const len = a1 - a0 + B; const hgt = b1 - b0 + B;
+    if (len < 3 * B || hgt < 2 * B) continue;
+    groups.push({ th, a0: a0 - B / 2, a1: a1 + B / 2, b0: b0 - B / 2, b1: b1 + B / 2, score: st, cells: cells.length });
+  }
+  groups.sort((p, q) => q.score - p.score);
+  return groups.slice(0, 14);
+}
+// The group cut out of the full photo, turned so its bars stand upright. Returns a
+// luminance image whose map() leads back to the photo.
+function uprightCut(base, g, k) {
+  const ux = Math.cos(g.th); const uy = Math.sin(g.th);
+  const len = (g.a1 - g.a0) * k; const hgt = (g.b1 - g.b0) * k;
+  const m = 0.14 * len + 6 * k; // quiet space at both ends (codes are cut out a little short)
+  const A0 = g.a0 * k - m; const B0 = g.b0 * k - 0.1 * hgt;
+  let W = Math.round(len + 2 * m); let H = Math.round(hgt * 1.2);
+  const s = Math.min(1, 1800 / W, 420 / Math.max(1, H) * 1.5); W = Math.max(8, Math.round(W * s)); H = Math.max(8, Math.min(Math.round(H * s), 420));
+  const step = 1 / s; const out = new Uint8ClampedArray(W * H); const bw = base.w; const bh = base.h; const L = base.lum;
+  for (let y = 0; y < H; y++) {
+    const b = B0 + y * step * (hgt * 1.2 / Math.max(1, H * step));
+    for (let x = 0; x < W; x++) {
+      const a = A0 + x * step;
+      const px = a * ux - b * uy; const py = a * uy + b * ux;
+      const x0 = Math.floor(px); const y0 = Math.floor(py);
+      if (x0 < 0 || y0 < 0 || x0 >= bw - 1 || y0 >= bh - 1) { out[y * W + x] = 255; continue; }
+      const tx = px - x0; const ty = py - y0; const i = y0 * bw + x0;
+      out[y * W + x] = (L[i] * (1 - tx) + L[i + 1] * tx) * (1 - ty) + (L[i + bw] * (1 - tx) + L[i + bw + 1] * tx) * ty;
+    }
+  }
+  const sy = hgt * 1.2 / Math.max(1, H);
+  return { lum: out, w: W, h: H, map: (x, y) => { const a = A0 + x * step; const b = B0 + y * sy; return base.map(a * ux - b * uy, a * uy + b * ux); } };
+}
+// Light evened out along the bars' row: each pixel against the brightest and darkest
+// nearby (a shadow across a code otherwise hides half of it).
+function flattened(L) {
+  const o = new Uint8ClampedArray(L.lum.length); const r = Math.max(6, Math.round(L.w / 24));
+  for (let y = 0; y < L.h; y++) {
+    const row = L.lum.subarray(y * L.w, (y + 1) * L.w);
+    for (let x = 0; x < L.w; x++) {
+      let lo = 255; let hi = 0;
+      for (let j = Math.max(0, x - r); j <= Math.min(L.w - 1, x + r); j += 2) { const v = row[j]; if (v < lo) lo = v; if (v > hi) hi = v; }
+      o[y * L.w + x] = hi - lo < 12 ? 255 : (255 * (row[x] - lo)) / (hi - lo);
+    }
+  }
+  return { ...L, lum: o };
+}
+const LIN_CPP = 'EAN13,EAN8,UPCA,UPCE,ISBN,Code128,Code39,Code93,ITF,Codabar,DataBar,DataBarExp,DataBarLtd';
+// Rows of bars, not some other pattern: across the middle rows, enough light/dark changes.
+// Returns the average bar or space width (0 if not bars).
+function barsLike(C) {
+  let good = 0; let runs = 0;
+  for (const f of [0.3, 0.5, 0.7]) {
+    const row = C.lum.subarray(Math.floor(C.h * f) * C.w, Math.floor(C.h * f) * C.w + C.w);
+    let lo = 255; let hi = 0; for (const v of row) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (hi - lo < 25) continue;
+    const t = (hi + lo) / 2; const hy = (hi - lo) * 0.12; let dark = row[0] < t; let n = 0;
+    for (const v of row) { if (dark && v > t + hy) { dark = false; n++; } else if (!dark && v < t - hy) { dark = true; n++; } }
+    if (n >= 18) { good++; runs = Math.max(runs, C.w / n); }
+  }
+  return good >= 2 ? runs : 0;
+}
+// Wider copy (bars only a pixel or so wide: readers measure whole pixels).
+function widened(L, f) {
+  const w = Math.round(L.w * f); const out = new Uint8ClampedArray(w * L.h); const sx = (L.w - 1) / (w - 1);
+  for (let y = 0; y < L.h; y++) {
+    const row = y * L.w; const o = y * w;
+    for (let x = 0; x < w; x++) { const fx = x * sx; const x0 = fx | 0; const x1 = Math.min(L.w - 1, x0 + 1); const t = fx - x0; out[o + x] = L.lum[row + x0] * (1 - t) + L.lum[row + x1] * t; }
+  }
+  const m = L.map; return { lum: out, w, h: L.h, map: (x, y) => m(x * sx, y) };
+}
+function readBarAreas(base, full, state, flush) {
+  // found on base (found codes already painted out), cut out of the full photo
+  const t = now(); const S = scaled(base, 2048); const k = full.w / S.w;
+  const groups = barAreas(S); stat('barareas', t, 0);
+  const until = Math.min(state.end, now() + 1500);
+  for (const g of groups) {
+    if (now() > until) return;
+    const t1 = now(); let C = uprightCut(full, g, k); let added = 0;
+    const run = barsLike(C);
+    if (!run) { stat('notbars', t1, 0); continue; }
+    const wide = run < 2.6 && C.w < 1200;
+    if (wide) C = widened(C, run < 1.8 ? 3 : 2);
+    // reads from anything but the plain cut must be confirmed by a second look
+    const plainCheck = wide ? { from: C, variants: AGAIN } : null; const check = { from: C, variants: AGAIN };
+    if (CPP.ex) {
+      state.check = plainCheck; added = cppFind(C, 1 | 4, state, LIN_CPP);
+      state.check = check;
+      if (!added) { const F = flattened(C); added = cppFind(F, 1, state, LIN_CPP); if (!added) added = cppFind(inverted(F), 1, state, LIN_CPP); }
+    }
+    state.check = plainCheck;
+    if (!added) added = findAll(C, { only: 'lin' }, state);
+    state.check = check;
+    if (!added) { const F = flattened(C); added = findAll(F, { only: 'lin' }, state); if (!added) added = findAll(F, { only: 'lin', invert: true }, state); }
+    state.check = null;
+    stat('bars', t1, added);
+    if (added) flush();
+  }
+}
+
 
 // Splits what is left of the photo into separate patches (each code, often with its
 // caption). Steps: mark dark pixels; erase long thin lines (table borders, frames) so
@@ -396,7 +786,8 @@ function readPatches(base, boxes, state, flush) {
     if (now() > state.end) return;
     const t = now();
     const P = patch(base, r, true);
-    let added = findAll(r.kind === 'linV' ? rotated(P) : P, { only: fam(r) }, state);
+    let added = CPP.ex ? cppFind(P, 1 | 2 | 4, state) : 0;
+    if (!added) added = findAll(r.kind === 'linV' ? rotated(P) : P, { only: fam(r) }, state);
     if (!added) added = findAll(r.kind === 'linV' ? rotated(P) : P, { only: fam(r), invert: true }, state); // light on dark
     if (!added && r.kind === 'other' && Math.max(r.w, r.h) > 3 * Math.min(r.w, r.h) && Math.min(r.inner[3] - r.inner[1], r.inner[2] - r.inner[0]) < 24) { stat('skip', t, 0); continue; }
     stat('quick', t, added);
@@ -418,7 +809,16 @@ function readPatches(base, boxes, state, flush) {
       if (!added) added = findAll(turn(thresholded(P, 128)), { only: 'lin' }, state);
       stat('sharp', t, added);
     }
-    if (!added && r.kind === 'mat') {
+    if (!added && r.kind === 'mat' && CPP.ex) {
+      // other sizes (zxing-cpp is fast and not picky: two tries replace ZXing-js's nine)
+      t = now(); const c = crop(base, r.x, r.y, r.w, r.h);
+      const side = Math.max(r.inner[2] - r.inner[0], r.inner[3] - r.inner[1]); const f = Math.min(3.5, 600 / side);
+      for (const g2 of [f * 0.6, f * 1.5]) {
+        if (added || g2 * Math.max(c.w, c.h) > 1600) continue;
+        added = cppFind(g2 > 1 ? enlarged(c, g2) : scaled(c, Math.max(c.w, c.h) * g2), 1 | 2 | 4 | 32, state);
+      }
+      stat('resize', t, added);
+    } else if (!added && r.kind === 'mat') {
       // ZXing's 2D finders are picky about the exact size: other sizes and crisp copies
       t = now(); const c = crop(base, r.x, r.y, r.w, r.h);
       const side = Math.max(r.inner[2] - r.inner[0], r.inner[3] - r.inner[1]); const f = Math.min(3.5, 600 / side);
@@ -432,7 +832,7 @@ function readPatches(base, boxes, state, flush) {
       stat('resize', t, added);
     }
     if (!added && r.kind === 'linH') { t = now(); added = findAll(rotated(P), { only: 'lin' }, state); stat('rot', t, added); }
-    if (!added && !lin) { t = now(); added = findAll(P, { maxi: true }, state); stat('maxi', t, added); }
+    if (!added && !lin && !CPP.ex) { t = now(); added = findAll(P, { maxi: true }, state); stat('maxi', t, added); }
     if (!added && X && lin) {
       t = now();
       for (const L of r.kind === 'linV' ? [rotated(P)] : [P]) {
@@ -445,7 +845,10 @@ function readPatches(base, boxes, state, flush) {
     const shortSide = Math.min(r.inner[2] - r.inner[0], r.inner[3] - r.inner[1]);
     if (!added && (!lin || r.w > 2.2 * r.h) && shortSide >= (r.kind === 'other' ? 64 : 40)) {
       t = now();
-      for (const wdw of windows(r).slice(0, 32)) { if (now() > state.end) break; added += findAll(patch(base, wdw), { only: 'mat' }, state); }
+      for (const wdw of windows(r).slice(0, 32)) {
+        if (now() > state.end) break;
+        added += CPP.ex ? cppFind(patch(base, wdw), 1 | 2 | 4, state) : findAll(patch(base, wdw), { only: 'mat' }, state);
+      }
       stat('win', t, added);
     }
     if (!added && lin) still.push(r);
@@ -481,7 +884,8 @@ function code39Full(t) {
   }
   return out;
 }
-const out = (state) => state.found.map((r) => ({ ...r, text: r.format === 'CODE_39' ? code39Full(r.text) : fixText(r.text) }));
+const out = (state) => state.found.map((r) => ({ ...r, text: r.format === 'CODE_39' && !r.cpp ? code39Full(r.text) : fixText(r.text) }));
+// (the unsharp passes record under 'evened' too)
 
 // The quick passes answer fast; then the photo is split into patches, each read on its
 // own (several codes, small codes, kinds ZXing doesn't know). New codes are sent as found.
@@ -489,15 +893,44 @@ function decode(msg, post) {
   const t0 = now();
   const state = { found: [], keys: new Set(), end: t0 + 15000 };
   const W = msg.w; const H = msg.h;
-  const base = { lum: toLum(new Uint8ClampedArray(msg.rgba), W, H), w: W, h: H, map: (x, y) => [x / W, y / H] };
-  let tq = now(); const L1 = scaled(base, 1280);
+  // full: the photo as sent (up to 4096 px); base: at most 2048 px, for most passes
+  const full = { lum: toLum(new Uint8ClampedArray(msg.rgba), W, H), w: W, h: H, map: (x, y) => [x / W, y / H] };
+  const base = Math.max(W, H) > 2100 ? scaled(full, 2048) : full;
   state.base = base;
+  // zxing-cpp first, on the whole photo at full size: turned, inverted (light on dark) and
+  // smaller copies included
+  if (CPP.ex) {
+    state.stage = 'cpp';
+    // the 2048 px copy first (quick: most codes are big enough there), then the full photo
+    // for small codes (a 12 MP photo with every option takes zxing-cpp 2 s; this, under 1 s)
+    cppFind(base, 1 | 2 | 4 | 8, state);
+    if (state.found.length) post(out(state));
+    if (full !== base) { cppFind(full, 1, state); if (state.found.length) post(out(state)); }
+    // light on dark: zxing-cpp's own inverted try misses 1D codes and PDF417
+    const n0 = state.found.length; cppFind(inverted(base), 1 | 2 | 8, state);
+    if (state.found.length > n0) post(out(state));
+  }
+  let sent0 = state.found.length;
+  state.stage = 'bars';
+  readBarAreas(base, full, state, () => { if (state.found.length > sent0) { post(out(state)); sent0 = state.found.length; } });
+  if (CPP.ex && !state.found.length) {
+    // nothing yet: light evened out (shadow, glare, grey on grey), then sharper copies (blur)
+    state.stage = 'evened'; state.check = { from: base, variants: AGAIN };
+    let t = now(); cppFind(evened(base, 15), 1 | 2 | 8, state); stat('evened', t, 0);
+    t = now();
+    for (const r of [1, 2]) if (!state.found.length) cppFind(unsharp(base, r), 1 | 2 | 4 | 8, state);
+    stat('unsharp', t, 0); state.check = null;
+    if (state.found.length) post(out(state));
+  }
+  let tq = now(); const L1 = scaled(base, 1280);
+  state.stage = 'quick';
   findAll(L1, {}, state); stat('L1', tq, 0); tq = now();
-  if (base.w > L1.w * 1.2 || base.h > L1.h * 1.2) findAll(base, {}, state);
+  // (with zxing-cpp, the full size and light on dark were read already, by it)
+  if (!CPP.ex && (base.w > L1.w * 1.2 || base.h > L1.h * 1.2)) findAll(base, {}, state);
   stat('full', tq, 0);
   // light codes on a dark background (screens, dark menus and labels): always looked for,
   // even when a dark-on-light code was already found
-  findAll(L1, { invert: true }, state);
+  if (!CPP.ex) findAll(L1, { invert: true }, state);
   if (!state.found.length) {
     findAll(L1, { global: true }, state);
     if (!state.found.length) findAll(L1, { invert: true, global: true }, state);
@@ -522,17 +955,24 @@ function decode(msg, post) {
   }
   state.base = clean; // codes found from here on are painted out of the clean copy
   if (self.QRED_BOXES) self.QRED_BOXES(seg.boxes);
+  state.stage = 'patches';
   readPatches(clean, seg.boxes, state, () => flush(false));
   state.base = base;
   if (!state.found.length && now() < state.end) {
+    state.stage = 'last'; state.check = { from: null, variants: AGAIN }; // last tries on an empty photo: where false finds live
     findAll(scaled(base, 800), {}, state);
     if (!state.found.length) findAll(L1, { hard: true }, state);
+    state.check = null;
   }
+  // overlapping parts of the photo, each read at a size where a small code is big enough
   if (Math.max(base.w, base.h) >= 1400 && now() - t0 < 4000) {
-    const tw = Math.round(base.w * 0.6); const th = Math.round(base.h * 0.6);
+    state.stage = 'parts';
+    const src = CPP.ex ? full : base;
+    const tw = Math.round(src.w * 0.6); const th = Math.round(src.h * 0.6);
     for (const [fx, fy] of [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]]) {
       if (now() > state.end) break;
-      findAll(scaled(crop(base, Math.round((base.w - tw) * fx), Math.round((base.h - th) * fy), tw, th), 1100), {}, state);
+      const part = crop(src, Math.round((src.w - tw) * fx), Math.round((src.h - th) * fy), tw, th);
+      if (CPP.ex) cppFind(part, 1 | 2 | 4, state); else findAll(scaled(part, 1100), {}, state);
     }
   }
   return out(state);
@@ -549,15 +989,16 @@ function encode(text) {
   return { size, data };
 }
 
-self.onmessage = (e) => {
+self.onmessage = async (e) => {
   const msg = e.data;
   try {
+    if (msg.type === 'decode') await cppReady;
     if (msg.type === 'decode') {
       const results = decode(msg, (partial) => self.postMessage({ id: msg.id, partial: true, results: partial }));
       self.postMessage({ id: msg.id, results });
     }
     else if (msg.type === 'encode') { const r = encode(msg.text); self.postMessage({ id: msg.id, size: r.size, data: r.data }, [r.data.buffer]); }
-    else if (msg.type === 'ping') self.postMessage({ id: msg.id, ok: true });
+    else if (msg.type === 'ping') { await cppReady; self.postMessage({ id: msg.id, ok: true, cpp: !!CPP.ex }); }
   } catch (err) {
     self.postMessage({ id: msg.id, error: String(err && err.message || err), results: [] });
   }

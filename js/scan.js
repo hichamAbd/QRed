@@ -1,8 +1,11 @@
 // Turns a photo into barcode results, and text into a QR code (both via the worker).
-// On Android, Chrome's own barcode reader answers first; the worker (ZXing plus QRed's
-// own readers) always runs too, and on iPhone it does all the work.
+// On Android, Chrome's own barcode reader answers first; the worker (zxing-cpp, ZXing-js and
+// QRed's own readers) always runs too, and on iPhone it does all the work.
 
-const MAX_SIDE = 2048;
+// The worker gets the photo at up to 4096 px (16 MP, within Safari's canvas limit): small
+// codes keep enough pixels. It reads a 2048 px copy for most passes and the full one where
+// detail matters.
+const MAX_SIDE = 4096; const MAX_AREA = 16e6;
 let worker = null; let seq = 0; const pending = new Map();
 
 function getWorker() {
@@ -25,7 +28,8 @@ function getWorker() {
 function ask(msg, transfer, onPartial) {
   return new Promise((resolve) => { const id = ++seq; pending.set(id, { resolve, onPartial }); getWorker().postMessage({ ...msg, id }, transfer || []); });
 }
-export function warmUp() { ask({ type: 'ping' }); }
+// Starts the worker early (it loads its readers); the answer says whether zxing-cpp runs here.
+export function warmUp() { return ask({ type: 'ping' }); }
 
 async function loadBitmap(file) {
   if (self.createImageBitmap) {
@@ -64,7 +68,7 @@ export async function scanFile(file, onPartial) {
   const bmp = await loadBitmap(file);
   const w0 = bmp.width || bmp.naturalWidth; const h0 = bmp.height || bmp.naturalHeight;
   if (!w0 || !h0) throw new Error('image');
-  const s = Math.min(1, MAX_SIDE / Math.max(w0, h0));
+  const s = Math.min(1, MAX_SIDE / Math.max(w0, h0), Math.sqrt(MAX_AREA / (w0 * h0)));
   const w = Math.round(w0 * s); const h = Math.round(h0 * s);
   // Shrink in halves with the browser's best smoothing: one big jump (a 12 MP iPhone photo
   // down to 2048 px) can alias fine detail, such as a photographed screen's pixel grid,
