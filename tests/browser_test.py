@@ -26,6 +26,8 @@ EXPECT = {  # photo -> expected kinds (in any order)
     'screen_qr.jpg': ['url', 'product'],
     # a product barcode turned 35 degrees, half in shadow (QRed's any-angle step)
     'angled_barcode.jpg': ['product'],
+    # a QR on a bright screen at a steep angle, a window and a webcam mirrored on it (QRed's own QR finder)
+    'mirrored_screen.jpg': ['url'],
     # Code 11, Industrial 2 of 5, MSI (text), POSTNET and Royal Mail (mail codes), UPC-E (product)
     'extra_kinds.png': ['text', 'text', 'text', 'postal', 'postal', 'product'],
 }
@@ -74,7 +76,7 @@ async def main():
             await close_result(pg)
         hist = await pg.evaluate("JSON.parse(localStorage.getItem('qred-history')).map(x => x.format + ' ' + x.text.slice(0, 24))")
         n = len(hist)
-        check(n == 21, f'history has every code found, the repeated EAN once ({n}): {hist}')
+        check(n == 22, f'history has every code found, the repeated EAN once ({n}): {hist}')
         check(any('Café Lumi' in h for h in hist), 'accented Wi-Fi name read right (UTF-8, not "CafÃ©")')
         check(await pg.is_visible('#last-scan'), 'last scan shows on Scan')
         await shot(pg, 'ios-scan-with-last')

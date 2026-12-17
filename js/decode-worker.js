@@ -4,7 +4,7 @@
 //               {id, type:'encode', text}                       ->  {id, size, data (Uint8Array 0/1)} or {id, error}
 //               {id, type:'ping'}                               ->  {id, ok, cpp (zxing-cpp runs)}
 // Points come back as fractions of the image width and height (0..1).
-importScripts('vendor/zxing.js', 'extra-readers.js');
+importScripts('vendor/zxing.js', 'extra-readers.js', 'qr-rescue.js');
 const Z = self.ZXing;
 const X = self.QRedExtra;
 const ONE_D = new Set(['EAN_13', 'EAN_8', 'UPC_A', 'UPC_E', 'CODE_128', 'CODE_39', 'CODE_93', 'ITF', 'CODABAR', 'RSS_14', 'RSS_EXPANDED',
@@ -207,6 +207,7 @@ function sharpened(L) {
 }
 const thresholded = (L, t) => ({ ...L, lum: L.lum.map((v) => (v < t ? 0 : 255)) });
 const inverted = (L) => ({ ...L, lum: L.lum.map((v) => 255 - v) });
+self.QRedScaled = (L, m) => scaled(L, m); // for qr-rescue.js
 
 // Box blur, three times (close to a Gaussian); edges repeat. Columns are summed row by
 // row (running totals per column), which keeps memory access in order.
@@ -914,6 +915,14 @@ function decode(msg, post) {
   state.stage = 'bars';
   readBarAreas(base, full, state, () => { if (state.found.length > sent0) { post(out(state)); sent0 = state.found.length; } });
   if (CPP.ex && !state.found.length) {
+    // QRed's own QR finder (qr-rescue.js): steep angles, reflections, a corner square half hidden
+    state.stage = 'rescue'; const t = now();
+    const res = self.QRedRescue(base, (L) => cppRead(L, 16 | 1, 'QRCodeModel1,QRCodeModel2'), Date.now() + 1500);
+    for (const r of res) record(state, r.text, 'QR_CODE', r.pts, base, true);
+    stat('rescue', t, res.length);
+    if (res.length) post(out(state));
+  }
+  if (CPP.ex && !state.found.length) {
     // nothing yet: light evened out (shadow, glare, grey on grey), then sharper copies (blur)
     state.stage = 'evened'; state.check = { from: base, variants: AGAIN };
     let t = now(); cppFind(evened(base, 15), 1 | 2 | 8, state); stat('evened', t, 0);
@@ -922,6 +931,7 @@ function decode(msg, post) {
     stat('unsharp', t, 0); state.check = null;
     if (state.found.length) post(out(state));
   }
+
   let tq = now(); const L1 = scaled(base, 1280);
   state.stage = 'quick';
   findAll(L1, {}, state); stat('L1', tq, 0); tq = now();

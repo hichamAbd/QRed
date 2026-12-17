@@ -2,7 +2,7 @@
 import { parse, linkify, formatName, isLinear } from './parse.js';
 import { scanFile, encodeQR, warmUp } from './scan.js';
 
-const APP_VERSION = 4; // also in version.json and the cache name in sw.js: bump all three together
+const APP_VERSION = 5; // also in version.json and the cache name in sw.js: bump all three together
 const LOOK = window.QRED_LOOK || 'ios';
 const KEY = 'qred-history';
 const MAX_HISTORY = 300;
